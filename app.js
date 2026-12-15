@@ -1,7 +1,8 @@
 const sb=supabase.createClient(SUPABASE.url,SUPABASE.key);
 const fix=r=>({...r,mod:r.module});
 const Store={
- async list(){const {data,error}=await sb.from('resources').select('*').order('created_at',{ascending:false});if(error)throw error;return data.map(fix)},
+ // الزائر يطلب المنشور فقط، والمشرف والمحرّر يطلبان كل ما تسمح به قواعد RLS
+ async list(pubOnly){let r=sb.from('resources').select('*');if(pubOnly)r=r.eq('status','published');const {data,error}=await r.order('created_at',{ascending:false});if(error)throw error;return data.map(fix)},
  async add(d,status){const {data,error}=await sb.from('resources').insert({spec:d.spec,sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,status}).select().single();if(error)throw error;return fix(data)},
  async update(id,d,extra){const {data,error}=await sb.from('resources').update({sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,...extra}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
  async setStatus(id,status,note){const {data,error}=await sb.from('resources').update({status,review_note:status==='rejected'?(note||null):null}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
@@ -10,11 +11,16 @@ const Store={
  async openReports(){const {data,error}=await sb.from('reports').select('*').eq('status','open').order('created_at',{ascending:false});if(error)throw error;return data},
  async closeReport(id){const {data,error}=await sb.from('reports').update({status:'done'}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح')},
  favs(){try{return new Set(JSON.parse(localStorage.getItem('favs')||'[]'))}catch(e){return new Set()}},
- saveFavs(s){try{localStorage.setItem('favs',JSON.stringify([...s]))}catch(e){}}
+ saveFavs(s){try{localStorage.setItem('favs',JSON.stringify([...s]))}catch(e){}},
+ // نسخة محفوظة من المصادر المنشورة فقط، تُعرض حين يتعذر الاتصال بـ Supabase
+ saveCache(l){try{localStorage.setItem('resCache',JSON.stringify({at:Date.now(),items:l.filter(i=>i.status==='published')}))}catch(e){}},
+ cache(){try{const c=JSON.parse(localStorage.getItem('resCache')||'null');return c&&Array.isArray(c.items)?c:null}catch(e){return null}}
 };
 const $=s=>document.querySelector(s);
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const safeUrl=u=>/^https?:\/\//i.test(String(u))?u:'#';
+// مفتاح مقارنة الروابط، مطابق لفهرس منع التكرار في supabase/unique-url.sql
+const urlKey=u=>{const s=String(u).trim().replace(/^https:\/\/(www\.)?/i,'').replace(/\/+$/,'');const i=s.indexOf('/');return i<0?s.toLowerCase():s.slice(0,i).toLowerCase()+s.slice(i)};
 // عند الضغط على رابط «إعادة تعيين كلمة المرور» في البريد
 sb.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY'){$('#npmsg').textContent='';if(!$('#npdlg').open)$('#npdlg').showModal()}});
 const COLOR={'درس':'var(--lesson)','امتحان سابق':'var(--exam)','مرجع':'var(--ref)','ملخص':'var(--sum)'};
@@ -48,7 +54,10 @@ function drawAuth(){
 }
 async function reload(){
  if(!$('#browse').hidden)showSkeleton();
- try{items=await Store.list()}catch(e){items=[];toast('تعذر تحميل المصادر، تحقق من الاتصال')}
+ let off=0;
+ try{items=await Store.list(!role);Store.saveCache(items)}
+ catch(e){const c=Store.cache();items=c?c.items:[];off=c?c.at:0;toast(c?'تعذر الاتصال، نعرض آخر نسخة محفوظة':'تعذر تحميل المصادر، تحقق من الاتصال')}
+ $('#offline').hidden=!off;$('#offline').textContent=off?`تعذر الاتصال الآن، فهذه آخر نسخة محفوظة (${new Date(off).toLocaleDateString('ar-MA')}) وقد لا تتضمن آخر الإضافات.`:'';
  reports=[];if(isAdmin()){try{reports=await Store.openReports()}catch(e){}}
  drawAuth();render();
 }
@@ -184,11 +193,13 @@ $('#expRep').onclick=()=>{if(!isAdmin())return;
   reports.map(r=>{const it=items.find(x=>x.id===r.resource_id);return[r.id,r.resource_id,it?it.title:'',r.reason,r.note,r.created_at]})));
  toast('تم تنزيل ملف البلاغات (المفتوحة فقط)')};
 $('#chgpw').onclick=()=>{$('#pdlg').close();$('#npmsg').textContent='';$('#npdlg').showModal()};
+const DUP='هذا الرابط موجود مسبقاً في المنصة أو ينتظر المراجعة.';
 $('#add').onsubmit=async e=>{e.preventDefault();
  const d=Object.fromEntries(new FormData(e.target));d.spec=spec.id;
  if(!d.mod){toast('لا توجد مواد في هذا الفصل بعد');return}
  const bad=checkUrl(d.url);if(bad){toast(bad);return}
  const id=editingId;
+ if(items.some(i=>i.id!==id&&i.status!=='rejected'&&urlKey(i.url)===urlKey(d.url))){toast(DUP);return}
  try{
   if(id){
    const r=await Store.update(id,d,isAdmin()?{}:{status:'pending',review_note:null});
@@ -197,7 +208,7 @@ $('#add').onsubmit=async e=>{e.preventDefault();
    const status=isAdmin()?'published':'pending';
    const r=await Store.add(d,status);items.unshift(r);$('#dlg').close();e.target.reset();drawAuth();
    if(status==='published'){reset();sem=d.sem;mod=d.mod;render();toast('تم نشر المصدر')}else toast('أُرسل المصدر للمراجعة. شكراً لمساهمتك')}
- }catch(err){toast('تعذر الحفظ: '+(err.message||'خطأ غير معروف'))}
+ }catch(err){toast(err&&err.code==='23505'?DUP:'تعذر الحفظ: '+(err.message||'خطأ غير معروف'))}
 };
 $('#qcancel').onclick=()=>$('#qdlg').close();
 $('#qform').onsubmit=e=>{e.preventDefault();const note=e.target.note.value.trim().slice(0,300);
