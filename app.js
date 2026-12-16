@@ -1,11 +1,16 @@
 const sb=supabase.createClient(SUPABASE.url,SUPABASE.key);
 const fix=r=>({...r,mod:r.module});
+const PUB_COLS='id,spec,sem,module,type,title,url,year,status,created_at';
 const Store={
  // الزائر يطلب المنشور فقط، والمشرف والمحرّر يطلبان كل ما تسمح به قواعد RLS
- async list(pubOnly){let r=sb.from('resources').select('*');if(pubOnly)r=r.eq('status','published');const {data,error}=await r.order('created_at',{ascending:false});if(error)throw error;return data.map(fix)},
+ // PUB_COLS لا تتضمن created_by حتى لا يظهر معرّف المحرّر للعموم (انظر supabase/hide-created-by.sql)
+ async list(pubOnly){let r=sb.from('resources').select(pubOnly?PUB_COLS:'*');if(pubOnly)r=r.eq('status','published');const {data,error}=await r.order('created_at',{ascending:false});if(error)throw error;return data.map(fix)},
  async add(d,status){const {data,error}=await sb.from('resources').insert({spec:d.spec,sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,status}).select().single();if(error)throw error;return fix(data)},
  async update(id,d,extra){const {data,error}=await sb.from('resources').update({sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,...extra}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
- async setStatus(id,status,note){const {data,error}=await sb.from('resources').update({status,review_note:status==='rejected'?(note||null):null}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
+ // seen: المصدر كما راجعه المشرف. إن غيّره المحرّر بعد ذلك لا يطابق أي صف، فلا يُنشر ما لم يُراجَع
+ async setStatus(id,status,note,seen){let r=sb.from('resources').update({status,review_note:status==='rejected'?(note||null):null}).eq('id',id);
+  if(seen){for(const [c,v] of [['status',seen.status],['url',seen.url],['title',seen.title],['type',seen.type],['sem',seen.sem],['module',seen.mod]])r=r.eq(c,v);r=seen.year==null?r.is('year',null):r.eq('year',seen.year)}
+  const {data,error}=await r.select();if(error)throw error;if(!data.length)throw Object.assign(new Error('غير مسموح'),{stale:!!seen});return fix(data[0])},
  async remove(id){const {data,error}=await sb.from('resources').delete().eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح')},
  async report(id,reason,note){const {error}=await sb.from('reports').insert({resource_id:id,reason,note:note||null});if(error)throw error},
  async openReports(){const {data,error}=await sb.from('reports').select('*').eq('status','open').order('created_at',{ascending:false});if(error)throw error;return data},
@@ -66,8 +71,36 @@ function render(){
  $('#stats').innerHTML=[...(all.length?[[all.length,'مصدر']]:[]),[spec.semesters.reduce((n,s)=>n+s.modules.length,0),'مادة'],[spec.semesters.length,'فصول']].map(([n,l])=>`<div><b>${n}</b><span>${l}</span></div>`).join('');
  $('#browse').hidden=!!active;$('#results').hidden=!active;
  active?drawResults(all):drawBrowse(all);
- try{history.replaceState(null,'',mod&&!q?'#'+encodeURIComponent(sem+'|'+mod):location.pathname+location.search)}catch(e){}
+ syncHistory(!!active);
 }
+// زر الرجوع في المتصفح: فتح مادة أو بحث يضيف خطوة واحدة، والرجوع يعيد إلى صفحة المواد بدل الخروج من الموقع.
+// under تعني أن صفحة المواد موجودة تحت الخطوة الحالية في السجل.
+let wasActive=false,booted=false;
+function syncHistory(active){
+ const url=mod&&!q?'#'+encodeURIComponent(sem+'|'+mod):location.pathname+location.search;
+ const under=!!(history.state&&history.state.under),was=wasActive;wasActive=active;
+ try{
+  if(was&&!active&&under){history.back();return}
+  const st={spec:spec.id,sem,mod,q,fav,type};
+  if(active&&!was)history.pushState({...st,under:true},'',url);
+  else history.replaceState({...st,under:active&&under},'',url);
+ }catch(e){}
+}
+function modFromHash(){
+ try{const [s,m]=decodeURIComponent(location.hash.slice(1)).split('|');const S=spec.semesters.find(x=>x.id===s);if(S&&S.modules.some(k=>k.id===m))return{sem:s,mod:m}}catch(e){}
+ return null;
+}
+window.addEventListener('popstate',e=>{
+ if(!booted)return;
+ const st=e.state||modFromHash();
+ if(!st&&location.hash)return; // رابط داخلي مثل «انتقل إلى المحتوى»
+ clearTimeout(tm);
+ const o=st||{};spec=SPECIALTIES.find(x=>x.id===o.spec)||spec;$('#spec').value=spec.id;
+ sem=o.sem||spec.semesters[0].id;mod=o.mod||null;fav=!!o.fav;type=o.type||'الكل';
+ if(q!==(o.q||'')){q=o.q||'';$('#q').value=q}
+ $('#favOnly').setAttribute('aria-pressed',fav);
+ wasActive=!!(q||mod||fav);render();
+});
 function drawBrowse(all){
  $('#notice').hidden=all.length>0;$('#modGrid').removeAttribute('aria-busy');
  $('#sems').innerHTML=spec.semesters.map(s=>`<button class="tab" role="tab" aria-selected="${s.id===sem}" data-sem="${esc(s.id)}">${esc(s.name)}</button>`).join('');
@@ -145,7 +178,8 @@ document.addEventListener('click',e=>{
  else if('pv'in d){pview=d.pv;drawPanel()}
  else if('pid'in d){const id=d.pid,st=d.st;
   if(st==='rejected'){rejectId=id;$('#qform').reset();$('#qdlg').showModal();return}
-  Store.setStatus(id,st).then(r=>{swap(r);drawAuth();drawPanel();render();toast('تم النشر')}).catch(()=>toast('تعذر تنفيذ العملية'))}
+  Store.setStatus(id,st,null,items.find(i=>i.id===id)).then(r=>{swap(r);drawAuth();drawPanel();render();toast('تم النشر')})
+   .catch(async err=>{if(!err.stale){toast('تعذر تنفيذ العملية');return}await reload();drawPanel();toast('تغيّر هذا المصدر بعد أن عاينته. راجعه من جديد قبل القبول')})}
  else if('rep'in d){openReport(d.rep)}
  else if('rhide'in d){const rid=d.rhide,res=d.rres;if(!isAdmin()||!confirm('إخفاء هذا المصدر عن العموم؟'))return;
   Store.setStatus(res,'hidden').then(r=>{swap(r);return Store.closeReport(rid)}).then(()=>{reports=reports.filter(r=>r.id!==rid);drawAuth();drawPanel();render();toast('أُخفي المصدر وأُغلق البلاغ')}).catch(()=>toast('تعذر تنفيذ العملية'))}
@@ -171,7 +205,7 @@ $('#home').onclick=e=>{e.preventDefault();reset();render()};
 $('#favOnly').onclick=e=>{fav=!fav;e.currentTarget.setAttribute('aria-pressed',fav);render()};
 const DEBOUNCE_MS=300; // زمن الانتظار بعد توقف الكتابة (بالميلي ثانية)
 $('#q').addEventListener('input',e=>{clearTimeout(tm);const v=e.target.value;tm=setTimeout(()=>{q=v.trim().slice(0,100);type='الكل';render()},DEBOUNCE_MS)});
-$('#spec').onchange=e=>{spec=SPECIALTIES.find(s=>s.id===e.target.value);reset();render()};
+$('#spec').onchange=e=>{try{history.replaceState({...history.state,under:false},'')}catch(x){}spec=SPECIALTIES.find(s=>s.id===e.target.value);reset();render()};
 $('#cancel').onclick=()=>$('#dlg').close();
 $('#dlg').addEventListener('close',()=>{editingId=null;if(backToPanel){backToPanel=false;drawPanel();$('#pdlg').showModal()}});
 $('#panelBtn').onclick=()=>{pview='pending';drawPanel();$('#pdlg').showModal()};
@@ -246,7 +280,7 @@ $('#logout').onclick=async()=>{await sb.auth.signOut();role=null;await reload();
  $('#contact').innerHTML=SITE.contact?`للتواصل: <a href="mailto:${esc(SITE.contact)}">${esc(SITE.contact)}</a>`:'سيُضاف بريد التواصل قريباً.';
  $('#spec').innerHTML=SPECIALTIES.map(s=>`<option value="${s.id}">${esc(s.name)}</option>`).join('');
  showSkeleton();await checkRole();reset();
- try{const [s,m]=decodeURIComponent(location.hash.slice(1)).split('|');const S=spec.semesters.find(x=>x.id===s);if(S&&S.modules.some(k=>k.id===m)){sem=s;mod=m}}catch(e){}
- await reload();
+ const h=modFromHash();if(h){sem=h.sem;mod=h.mod;wasActive=true}
+ await reload();booted=true;
  if('serviceWorker'in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
