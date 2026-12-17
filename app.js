@@ -1,15 +1,16 @@
 const sb=supabase.createClient(SUPABASE.url,SUPABASE.key);
 const fix=r=>({...r,mod:r.module});
-const PUB_COLS='id,spec,sem,module,type,title,url,year,status,created_at';
+const PUB_COLS='id,spec,sem,module,type,title,url,year,teacher,status,created_at';
+const tch=d=>String(d.teacher||'').trim().slice(0,100)||null;
 const Store={
  // الزائر يطلب المنشور فقط، والمشرف والمحرّر يطلبان كل ما تسمح به قواعد RLS
  // PUB_COLS لا تتضمن created_by حتى لا يظهر معرّف المحرّر للعموم (انظر supabase/hide-created-by.sql)
  async list(pubOnly){let r=sb.from('resources').select(pubOnly?PUB_COLS:'*');if(pubOnly)r=r.eq('status','published');const {data,error}=await r.order('created_at',{ascending:false});if(error)throw error;return data.map(fix)},
- async add(d,status){const {data,error}=await sb.from('resources').insert({spec:d.spec,sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,status}).select().single();if(error)throw error;return fix(data)},
- async update(id,d,extra){const {data,error}=await sb.from('resources').update({sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,...extra}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
+ async add(d,status){const {data,error}=await sb.from('resources').insert({spec:d.spec,sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,teacher:tch(d),status}).select().single();if(error)throw error;return fix(data)},
+ async update(id,d,extra){const {data,error}=await sb.from('resources').update({sem:d.sem,module:d.mod,type:d.type,title:d.title,url:d.url,year:d.year||null,teacher:tch(d),...extra}).eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح');return fix(data[0])},
  // seen: المصدر كما راجعه المشرف. إن غيّره المحرّر بعد ذلك لا يطابق أي صف، فلا يُنشر ما لم يُراجَع
  async setStatus(id,status,note,seen){let r=sb.from('resources').update({status,review_note:status==='rejected'?(note||null):null}).eq('id',id);
-  if(seen){for(const [c,v] of [['status',seen.status],['url',seen.url],['title',seen.title],['type',seen.type],['sem',seen.sem],['module',seen.mod]])r=r.eq(c,v);r=seen.year==null?r.is('year',null):r.eq('year',seen.year)}
+  if(seen){for(const [c,v] of [['status',seen.status],['url',seen.url],['title',seen.title],['type',seen.type],['sem',seen.sem],['module',seen.mod]])r=r.eq(c,v);r=seen.year==null?r.is('year',null):r.eq('year',seen.year);r=seen.teacher==null?r.is('teacher',null):r.eq('teacher',seen.teacher)}
   const {data,error}=await r.select();if(error)throw error;if(!data.length)throw Object.assign(new Error('غير مسموح'),{stale:!!seen});return fix(data[0])},
  async remove(id){const {data,error}=await sb.from('resources').delete().eq('id',id).select();if(error)throw error;if(!data.length)throw new Error('غير مسموح')},
  async report(id,reason,note){const {error}=await sb.from('reports').insert({resource_id:id,reason,note:note||null});if(error)throw error},
@@ -32,14 +33,22 @@ const COLOR={'درس':'var(--lesson)','امتحان سابق':'var(--exam)','م�
 const noun=n=>n===0?'لا مصادر بعد':n===1?'مصدر واحد':n===2?'مصدران':n<=10?n+' مصادر':n+' مصدراً';
 let tm;
 const norm=s=>String(s||'').toLowerCase().replace(/[\u064B-\u065F\u0670\u0640]/g,'').replace(/[إأآٱ]/g,'ا').replace(/ى/g,'ي').replace(/ة/g,'ه');
-let items=[],favs=Store.favs(),spec=SPECIALTIES[0],sem,mod=null,type='الكل',fav=false,q='',role=null,pview='pending',reports=[],editingId=null,rejectId=null,backToPanel=false;
+let items=[],favs=Store.favs(),spec=SPECIALTIES[0],sem,mod=null,type='الكل',teacher='الكل',fav=false,q='',role=null,pview='pending',reports=[],editingId=null,rejectId=null,backToPanel=false;
 const isAdmin=()=>role==='admin';
 const semOf=id=>spec.semesters.find(s=>s.id===id);
 const semName=id=>(semOf(id)||{}).name||id;
 const modName=(s,m)=>{const x=semOf(s),y=x&&x.modules.find(k=>k.id===m);return y?y.name:m};
 const published=()=>items.filter(i=>i.spec===spec.id&&i.status==='published');
+// أزرار الأساتذة داخل المادة: تظهر فقط إن كان في المادة أكثر من أستاذ، أو أستاذ ومصادر بلا اسم أستاذ
+const NO_T='غير محدد';
+const tOf=i=>i.teacher||NO_T;
+function teacherTabs(l){const c=new Map();l.forEach(i=>{const t=tOf(i);c.set(t,(c.get(t)||0)+1)});
+ const names=[...c.keys()].filter(t=>t!==NO_T).sort((a,b)=>a.localeCompare(b,'ar'));
+ if(names.length+(c.has(NO_T)?1:0)<2||!names.length)return [];
+ return [['الكل',l.length],...names.map(t=>[t,c.get(t)]),...(c.has(NO_T)?[[NO_T,c.get(NO_T)]]:[])]}
+const tMeta=i=>i.teacher?' – الأستاذ: '+esc(i.teacher):'';
 
-function reset(){clearTimeout(tm);sem=spec.semesters[0].id;mod=null;type='الكل';fav=false;q='';$('#q').value='';$('#favOnly').setAttribute('aria-pressed','false')}
+function reset(){clearTimeout(tm);sem=spec.semesters[0].id;mod=null;type='الكل';teacher='الكل';fav=false;q='';$('#q').value='';$('#favOnly').setAttribute('aria-pressed','false')}
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('on');setTimeout(()=>e.classList.remove('on'),2800)}
 function showSkeleton(){$('#modGrid').innerHTML=Array(6).fill('<div class="sk"></div>').join('');$('#modGrid').setAttribute('aria-busy','true')}
 
@@ -81,7 +90,7 @@ function syncHistory(active){
  const under=!!(history.state&&history.state.under),was=wasActive;wasActive=active;
  try{
   if(was&&!active&&under){history.back();return}
-  const st={spec:spec.id,sem,mod,q,fav,type};
+  const st={spec:spec.id,sem,mod,q,fav,type,teacher};
   if(active&&!was)history.pushState({...st,under:true},'',url);
   else history.replaceState({...st,under:active&&under},'',url);
  }catch(e){}
@@ -96,7 +105,7 @@ window.addEventListener('popstate',e=>{
  if(!st&&location.hash)return; // رابط داخلي مثل «انتقل إلى المحتوى»
  clearTimeout(tm);
  const o=st||{};spec=SPECIALTIES.find(x=>x.id===o.spec)||spec;$('#spec').value=spec.id;
- sem=o.sem||spec.semesters[0].id;mod=o.mod||null;fav=!!o.fav;type=o.type||'الكل';
+ sem=o.sem||spec.semesters[0].id;mod=o.mod||null;fav=!!o.fav;type=o.type||'الكل';teacher=o.teacher||'الكل';
  if(q!==(o.q||'')){q=o.q||'';$('#q').value=q}
  $('#favOnly').setAttribute('aria-pressed',fav);
  wasActive=!!(q||mod||fav);render();
@@ -112,16 +121,21 @@ function drawBrowse(all){
 }
 function drawResults(all){
  let l=all;
- if(q){const s=norm(q);l=l.filter(i=>norm([i.title,modName(i.sem,i.mod),semName(i.sem),i.year].join(' ')).includes(s))}
+ if(q){const s=norm(q);l=l.filter(i=>norm([i.title,modName(i.sem,i.mod),semName(i.sem),i.year,i.teacher].join(' ')).includes(s))}
  else if(mod)l=l.filter(i=>i.sem===sem&&i.mod===mod);
  if(fav)l=l.filter(i=>favs.has(i.id));
+ const tabs=mod&&!q?teacherTabs(l):[];
+ if(!tabs.some(t=>t[0]===teacher))teacher='الكل';
+ $('#tchs').hidden=!tabs.length;
+ $('#tchs').innerHTML=tabs.length?'<span class="tlabel">الأستاذ:</span>'+tabs.map(([t,n])=>`<button class="tab" aria-selected="${t===teacher}" data-teacher="${esc(t)}">${esc(t)} (${n})</button>`).join(''):'';
+ if(teacher!=='الكل')l=l.filter(i=>tOf(i)===teacher);
  const base=l.length;
  if(type!=='الكل')l=l.filter(i=>i.type===type);
  $('#rtitle').textContent=q?`نتائج البحث عن «${q}»`:mod?`${semName(sem)} › ${modName(sem,mod)}`:'المحفوظات';
  $('#types').innerHTML=TYPES.map(t=>`<button class="tab" aria-selected="${t===type}" data-type="${t}">${t}</button>`).join('');
  $('#count').textContent=l.length?noun(l.length):'';
  const cta=role?`<button class="btn" data-open>${isAdmin()?'+ إضافة مصدر':'+ اقتراح مصدر'}</button>`:'';
- $('#list').innerHTML=l.length?l.map(i=>`<article class="item"><span class="tbadge" style="--c:${COLOR[i.type]}">${esc(i.type)}</span><div class="body"><h3>${esc(i.title)}</h3><div class="meta">${esc(modName(i.sem,i.mod))} – ${esc(semName(i.sem))}${i.year?' – '+esc(i.year):''}</div></div><div class="act"><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">فتح</a>${isAdmin()?`<button data-edit="${esc(i.id)}">تعديل</button><button class="del" data-del="${esc(i.id)}">حذف</button>`:''}<button class="rep" data-rep="${esc(i.id)}" aria-label="بلّغ عن مشكلة" title="بلّغ عن مشكلة">⚑</button><button class="star" data-id="${esc(i.id)}" aria-pressed="${favs.has(i.id)}" aria-label="حفظ">★</button></div></article>`).join('')
+ $('#list').innerHTML=l.length?l.map(i=>`<article class="item"><span class="tbadge" style="--c:${COLOR[i.type]}">${esc(i.type)}</span><div class="body"><h3>${esc(i.title)}</h3><div class="meta">${esc(modName(i.sem,i.mod))} – ${esc(semName(i.sem))}${i.year?' – '+esc(i.year):''}${tMeta(i)}</div></div><div class="act"><a href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">فتح</a>${isAdmin()?`<button data-edit="${esc(i.id)}">تعديل</button><button class="del" data-del="${esc(i.id)}">حذف</button>`:''}<button class="rep" data-rep="${esc(i.id)}" aria-label="بلّغ عن مشكلة" title="بلّغ عن مشكلة">⚑</button><button class="star" data-id="${esc(i.id)}" aria-pressed="${favs.has(i.id)}" aria-label="حفظ">★</button></div></article>`).join('')
  :`<div class="empty"><h3>${base?'لا توجد مصادر من هذا النوع':fav?'لم تحفظ أي مصدر بعد':'لا توجد مصادر هنا بعد'}</h3><p>${fav?'اضغط ★ على أي مصدر لحفظه هنا.':'سيُضاف المحتوى قريباً.'}</p>${fav?'':cta}</div>`;
 }
 function drawPanel(){
@@ -139,19 +153,20 @@ function drawPanel(){
   if(!admin)return ed+`<button class="del" data-pdel="${id}">سحب</button>`;
   if(pview==='pending')return ed+`<button class="ok" data-st="published" data-pid="${id}">قبول</button><button class="del" data-st="rejected" data-pid="${id}">رفض</button>`;
   return ed+`<button class="ok" data-st="published" data-pid="${id}">استرجاع</button><button class="del" data-pdel="${id}">حذف</button>`};
- $('#plist').innerHTML=l.length?l.map(i=>`<article class="pitem"><div class="body"><h3>${esc(i.title)}</h3><div class="meta">${esc(i.type)} – ${esc(modName(i.sem,i.mod))} – ${esc(semName(i.sem))}${i.year?' – '+esc(i.year):''}</div>${i.review_note?`<div class="note">سبب الرفض: ${esc(i.review_note)}</div>`:''}<a class="plink" href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">معاينة الرابط ↗</a></div><div class="act">${acts(i)}</div></article>`).join(''):'<div class="empty"><p>لا توجد عناصر هنا.</p></div>';
+ $('#plist').innerHTML=l.length?l.map(i=>`<article class="pitem"><div class="body"><h3>${esc(i.title)}</h3><div class="meta">${esc(i.type)} – ${esc(modName(i.sem,i.mod))} – ${esc(semName(i.sem))}${i.year?' – '+esc(i.year):''}${tMeta(i)}</div>${i.review_note?`<div class="note">سبب الرفض: ${esc(i.review_note)}</div>`:''}<a class="plink" href="${esc(safeUrl(i.url))}" target="_blank" rel="noopener noreferrer">معاينة الرابط ↗</a></div><div class="act">${acts(i)}</div></article>`).join(''):'<div class="empty"><p>لا توجد عناصر هنا.</p></div>';
 }
 function fillForm(s,m){
  const f=$('#add');f.sem.innerHTML=spec.semesters.map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('');
  f.sem.value=s||sem;
  const fm=()=>{f.mod.innerHTML=((semOf(f.sem.value)||{modules:[]}).modules).map(x=>`<option value="${esc(x.id)}">${esc(x.name)}</option>`).join('')};
- f.sem.onchange=fm;fm();if(m)f.mod.value=m;
+ const ft=()=>{const n=[...new Set(items.filter(i=>i.sem===f.sem.value&&i.mod===f.mod.value&&i.teacher).map(i=>i.teacher))].sort((a,b)=>a.localeCompare(b,'ar'));$('#tlist').innerHTML=n.map(t=>`<option value="${esc(t)}"></option>`).join('')};
+ f.sem.onchange=()=>{fm();ft()};f.mod.onchange=ft;fm();if(m)f.mod.value=m;ft();
 }
 function openEdit(id){
  const it=items.find(i=>i.id===id);if(!it)return;
  editingId=id;backToPanel=$('#pdlg').open;
  $('#atitle').textContent='تعديل مصدر';$('#asubmit').textContent=isAdmin()?'حفظ التعديل':'حفظ وإعادة الإرسال للمراجعة';
- fillForm(it.sem,it.mod);const f=$('#add');f.type.value=it.type;f.title.value=it.title;f.year.value=it.year||'';f.url.value=it.url;
+ fillForm(it.sem,it.mod);const f=$('#add');f.type.value=it.type;f.title.value=it.title;f.year.value=it.year||'';f.teacher.value=it.teacher||'';f.url.value=it.url;
  if($('#pdlg').open)$('#pdlg').close();
  $('#dlg').showModal();
 }
@@ -165,11 +180,12 @@ function checkUrl(u){
 }
 function swap(r){items=items.map(i=>i.id===r.id?r:i)}
 document.addEventListener('click',e=>{
- const t=e.target.closest('[data-sem],[data-mod],[data-type],[data-id],[data-open],[data-del],[data-pv],[data-pid],[data-pdel],[data-rep],[data-rhide],[data-rdone],[data-edit]');if(!t)return;
+ const t=e.target.closest('[data-sem],[data-mod],[data-type],[data-teacher],[data-id],[data-open],[data-del],[data-pv],[data-pid],[data-pdel],[data-rep],[data-rhide],[data-rdone],[data-edit]');if(!t)return;
  const d=t.dataset;
  if('sem'in d){sem=d.sem;render()}
- else if('mod'in d){mod=d.mod;type='الكل';render();scrollTo({top:0,behavior:'smooth'})}
+ else if('mod'in d){mod=d.mod;type='الكل';teacher='الكل';render();scrollTo({top:0,behavior:'smooth'})}
  else if('type'in d){type=d.type;render()}
+ else if('teacher'in d){teacher=d.teacher;render()}
  else if('id'in d){favs.has(d.id)?favs.delete(d.id):favs.add(d.id);Store.saveFavs(favs);render()}
  else if('open'in d){if(!role)return;editingId=null;$('#add').reset();$('#atitle').textContent=isAdmin()?'إضافة مصدر جديد':'اقتراح مصدر';$('#asubmit').textContent=isAdmin()?'نشر المصدر':'إرسال للمراجعة';fillForm(sem,mod);$('#dlg').showModal()}
  else if('edit'in d){if(role)openEdit(d.edit)}
@@ -204,7 +220,7 @@ $('#back').onclick=()=>{reset();render()};
 $('#home').onclick=e=>{e.preventDefault();reset();render()};
 $('#favOnly').onclick=e=>{fav=!fav;e.currentTarget.setAttribute('aria-pressed',fav);render()};
 const DEBOUNCE_MS=300; // زمن الانتظار بعد توقف الكتابة (بالميلي ثانية)
-$('#q').addEventListener('input',e=>{clearTimeout(tm);const v=e.target.value;tm=setTimeout(()=>{q=v.trim().slice(0,100);type='الكل';render()},DEBOUNCE_MS)});
+$('#q').addEventListener('input',e=>{clearTimeout(tm);const v=e.target.value;tm=setTimeout(()=>{q=v.trim().slice(0,100);type='الكل';teacher='الكل';render()},DEBOUNCE_MS)});
 $('#spec').onchange=e=>{try{history.replaceState({...history.state,under:false},'')}catch(x){}spec=SPECIALTIES.find(s=>s.id===e.target.value);reset();render()};
 $('#cancel').onclick=()=>$('#dlg').close();
 $('#dlg').addEventListener('close',()=>{editingId=null;if(backToPanel){backToPanel=false;drawPanel();$('#pdlg').showModal()}});
@@ -219,8 +235,8 @@ function downloadCsv(name,rows){
 }
 const today=()=>new Date().toISOString().slice(0,10);
 $('#expRes').onclick=()=>{if(!isAdmin())return;
- downloadCsv(`resources-${today()}.csv`,[['id','الفصل','المادة','معرّف الفصل','معرّف المادة','النوع','العنوان','السنة','الرابط','الحالة','سبب الرفض','تاريخ الإضافة']].concat(
-  items.map(i=>[i.id,semName(i.sem),modName(i.sem,i.mod),i.sem,i.mod,i.type,i.title,i.year,i.url,i.status,i.review_note,i.created_at])));
+ downloadCsv(`resources-${today()}.csv`,[['id','الفصل','المادة','معرّف الفصل','معرّف المادة','النوع','العنوان','السنة','الأستاذ','الرابط','الحالة','سبب الرفض','تاريخ الإضافة']].concat(
+  items.map(i=>[i.id,semName(i.sem),modName(i.sem,i.mod),i.sem,i.mod,i.type,i.title,i.year,i.teacher,i.url,i.status,i.review_note,i.created_at])));
  toast('تم تنزيل ملف المصادر')};
 $('#expRep').onclick=()=>{if(!isAdmin())return;
  downloadCsv(`reports-${today()}.csv`,[['id','معرّف المصدر','عنوان المصدر','السبب','الملاحظة','التاريخ']].concat(

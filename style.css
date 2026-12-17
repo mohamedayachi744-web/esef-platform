@@ -101,3 +101,7 @@ dialog textarea{padding:10px;border:1px solid var(--line);border-radius:8px;back
 
 .lnk{background:none;border:0;color:var(--accent);text-decoration:underline;cursor:pointer;font:inherit;padding:0;justify-self:start}
 .note{color:var(--exam);font-size:.88rem}
+
+/* أزرار الأساتذة داخل المادة */
+.trow{margin:12px 0 0;align-items:center}
+.trow .tlabel{font-size:.9rem;opacity:.75;margin-inline-end:4px}

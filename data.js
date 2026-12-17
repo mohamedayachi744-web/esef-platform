@@ -34,7 +34,8 @@ const SPECIALTIES=[
    {id:'s3-tafsir',name:'علم التفسير ومناهج المفسرين'},
    {id:'s3-usul-2',name:'أصول الفقه: الدلالات - الاجتهاد'},
    {id:'s3-balagha',name:'البلاغة النبوية'},
-   {id:'s3-fiqh-ibadat-1',name:'فقه العبادات: الطهارة - الصلاة'}
+   {id:'s3-fiqh-ibadat-1',name:'فقه العبادات: الطهارة - الصلاة'},
+   {id:'s3-self-dev',name:'التنمية الذاتية'}
   ]},
   {id:'s4',name:'الفصل الرابع',modules:[
    {id:'s4-didactic-approaches',name:'المقاربات والطرق الديداكتيكية'},
@@ -42,7 +43,8 @@ const SPECIALTIES=[
    {id:'s4-khilafa',name:'الخلافة الراشدة والقيم الإنسانية'},
    {id:'s4-adab',name:'الأدب الإسلامي'},
    {id:'s4-fiqh-ibadat-2',name:'فقه العبادات: الزكاة - الصوم - الحج'},
-   {id:'s4-civilization',name:'الفكر والحضارة الإسلامية'}
+   {id:'s4-civilization',name:'الفكر والحضارة الإسلامية'},
+   {id:'s4-morocco-heritage',name:'تاريخ، فن وتراث المغرب'}
   ]},
   {id:'s5',name:'الفصل الخامس',modules:[
    {id:'s5-didactic-islamic',name:'ديداكتيك التربية الإسلامية'},

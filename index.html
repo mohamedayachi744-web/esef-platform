@@ -53,6 +53,7 @@
  </section>
  <section id="results" hidden>
   <div class="rhead"><button class="ghost" id="back">← رجوع</button><h2 id="rtitle"></h2></div>
+  <div class="tabs trow" id="tchs" hidden></div>
   <div class="toolbar"><div class="tabs" id="types"></div><button class="chip" id="favOnly" aria-pressed="false">★ المحفوظات</button></div>
   <div class="count" id="count" aria-live="polite"></div>
   <div class="list" id="list"></div>
@@ -67,6 +68,7 @@
   <div class="two"><label>الفصل<select name="sem"></select></label><label>المادة<select name="mod"></select></label></div>
   <div class="two"><label>النوع<select name="type"><option>درس</option><option>امتحان سابق</option><option>مرجع</option><option>ملخص</option></select></label>
   <label>السنة الجامعية<input name="year" maxlength="20" placeholder="2023/2024 (اختياري)"></label></div>
+  <label>الأستاذ<input name="teacher" maxlength="100" list="tlist" autocomplete="off" placeholder="مثال: د. ربيع حمو (اختياري)"></label><datalist id="tlist"></datalist>
   <label>رابط الملف<input name="url" type="url" maxlength="500" pattern="https://.*" title="يجب أن يبدأ الرابط بـ https://" placeholder="https://…" required></label>
   <p class="hint">ارفع ملفك على Google Drive واجعله «لأي شخص لديه الرابط»، ثم الصق الرابط هنا.</p>
   <div class="two"><button class="btn" type="submit" id="asubmit">نشر المصدر</button><button class="ghost" type="button" id="cancel">إلغاء</button></div>
